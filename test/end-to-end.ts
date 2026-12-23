@@ -32,9 +32,11 @@ const step = async (name: string, run: () => Promise<void>) => {
 	try {
 		await run();
 		console.log(`ok   ${name} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
+		return true;
 	} catch (err) {
 		failures++;
 		console.log(`FAIL ${name}\n${(<Error>err).stack}`);
+		return false;
 	}
 };
 
@@ -146,20 +148,25 @@ const main = async () => {
 		assert.equal(forged.status, 403);
 	});
 
-	await step("connect Floatplane with a code", async () => {
+	const signedIn = await step("connect Floatplane with a code", async () => {
 		await submit("/", "/connect");
-		await says("/", "ABCD-EFGH");
+		await says("/", "ABCD-EFG1");
 		assert.equal((await request("/list")).status, 200);
 		await submit("/", "/connect/cancel");
 		await says("/", "Connect your Floatplane account");
 		await submit("/", "/connect");
-		await wait(1500);
-		await says("/", "ABCD-EFGH");
-		fake.approved = true;
-		await until("the sign-in", async () => connected());
+		await says("/", "ABCD-EFG2");
+		fake.codes.set("ABCD-EFG2", true);
+		await until("the sign-in", connected, 10);
+		// The code from before, approved late, changes nothing
+		fake.codes.set("ABCD-EFG1", true);
+		await until("the old code to be used", () => fake.codes.get("ABCD-EFG1") === false, 10);
+		await wait(500);
 		await says("/settings", "Connected as example-user");
 		assert.equal(statSync(`${data}/auth.json`).mode & 0o777, 0o600);
+		assert.doesNotMatch(readFileSync(`${data}/auth.json`, "utf8"), /unused/);
 	});
+	if (!signedIn) return; // the rest needs it
 	if (process.env.JELLYFIN_IMAGE) {
 		await step(`${process.env.JELLYFIN_IMAGE} shows the videos with their titles, dates and pictures`, async () => {
 		await submit("/", "/add", { link: ["main30", "two", "extra1", "show1", "other1"].map((id) => `https://www.floatplane.com/post/${id}`).join(" ") });

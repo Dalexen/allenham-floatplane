@@ -33,7 +33,8 @@ export const startFake = async (port: number, folder: string) => {
 	const state = {
 		url,
 		cert: `${folder}/cert.pem`,
-		approved: false,
+		/** Codes given out → whether someone approved them */
+		codes: new Map<string, boolean>(),
 		/** Everything asked for, to check what the app does and doesn't do */
 		requests: <string[]>[],
 		deliveries: <string[]>[],
@@ -147,7 +148,9 @@ export const startFake = async (port: number, folder: string) => {
 				});
 			}
 			if (path === "/realms/floatplane/device") {
-				return json(res, { device_code: "device", user_code: "ABCD-EFGH", verification_uri: `${url}/device`, verification_uri_complete: `${url}/device?user_code=ABCD-EFGH`, expires_in: 600, interval: 1 });
+				const code = `ABCD-EFG${state.codes.size + 1}`;
+				state.codes.set(code, false);
+				return json(res, { device_code: `device ${code}`, user_code: code, verification_uri: `${url}/device`, verification_uri_complete: `${url}/device?user_code=${code}`, expires_in: 600, interval: 1 });
 			}
 			if (path === "/realms/floatplane/token") {
 				const form = new URLSearchParams(body);
@@ -159,9 +162,11 @@ export const startFake = async (port: number, folder: string) => {
 					}
 					return json(res, tokens());
 				}
-				if (!state.approved) return json(res, { error: "authorization_pending" }, 400);
-				state.approved = false;
-				return json(res, tokens());
+				const code = form.get("device_code")!.slice("device ".length);
+				if (!state.codes.get(code)) return json(res, { error: "authorization_pending" }, 400);
+				state.codes.set(code, false);
+				// The first code is the one the test stops waiting for: its sign-in is another one, nobody's
+				return json(res, code.endsWith("1") ? { access_token: "unused", refresh_token: "unused", token_type: "Bearer", expires_in: 3600 } : tokens());
 			}
 
 			// ---- files, which need no sign-in (their addresses are signed) ----

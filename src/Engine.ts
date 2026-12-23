@@ -3,7 +3,7 @@ import { statfs } from "fs/promises";
 import { Attachment } from "./lib/Attachment";
 import { config } from "./lib/config";
 import { fileBytes, nll } from "./lib/files";
-import { creatorInfo, fApi, forgetToken, hasToken, type BlogPost } from "./lib/floatplane";
+import { creatorInfo, fApi, forgetToken, hasToken, newLogin, type BlogPost } from "./lib/floatplane";
 import { jellyfinConfigured, jellyfinName, prepareShow, refreshLibraries } from "./lib/jellyfin";
 import { JsonFile } from "./lib/JsonFile";
 import { captionVideoChannel, extraChannels, qualities, saveSettings, settings, type Channel, type Creator, type Match, type Settings } from "./lib/settings";
@@ -141,19 +141,20 @@ export class Engine {
 		this.login = { state: "starting" };
 		// Resolves once there is a code to show (or it failed); approval comes later
 		await new Promise<void>((shown) => {
-			fApi
-				.deviceLogin((response) => {
-					if (attempt !== this.attempt) return;
-					this.login = {
-						state: "waiting",
-						url: response.verification_uri_complete ?? response.verification_uri,
-						code: response.user_code,
-						expires: Date.now() + (response.expires_in ?? 600) * 1000,
-					};
-					shown();
-				})
+			const login = newLogin((response) => {
+				if (attempt !== this.attempt) return;
+				this.login = {
+					state: "waiting",
+					url: response.verification_uri_complete ?? response.verification_uri,
+					code: response.user_code,
+					expires: Date.now() + (response.expires_in ?? 600) * 1000,
+				};
+				shown();
+			});
+			login.finished
 				.then(({ username }) => {
-					if (attempt !== this.attempt) return forgetToken();
+					if (attempt !== this.attempt) return;
+					login.accept();
 					this.event(`Connected to Floatplane as ${username}`);
 					this.signedIn(username);
 				})

@@ -1,4 +1,4 @@
-import { Floatplane, type AuthToken } from "floatplane";
+import { Floatplane, type AuthToken, type OnDeviceCode } from "floatplane";
 import type { ContentPost } from "floatplane/content";
 import type { BlogPost, CreatorChannel } from "floatplane/creator";
 import { config } from "./config";
@@ -9,23 +9,25 @@ export const version: string = upstream.version;
 
 const tokenFile = new JsonFile<{ authToken?: AuthToken }>(`${config.dataDir}/auth.json`, {}, 0o600);
 
+// The original downloader's name at Floatplane: this is a changed copy of it
+const app = { clientId: "floatplane-downloader", serverUrl: config.floatplaneAuthUrl };
+const userAgent = `Floatplane-Downloader/${upstream.upstreamVersion} (fork; Inrix, +https://github.com/Inrixia/Floatplane-Downloader), CFNetwork`;
+
 export const fApi = new Floatplane({
 	baseUrl: config.floatplaneUrl,
 	authConfig: {
-		// The original downloader's name at Floatplane: this is a changed copy of it
-		clientId: "floatplane-downloader",
-		serverUrl: config.floatplaneAuthUrl,
+		...app,
 		authToken: tokenFile.data.authToken,
 		onAuthToken: (authToken) => {
 			tokenFile.data.authToken = authToken;
 			tokenFile.save();
 		},
-		// Signing in only ever starts from the Settings page (see Engine.connect)
+		// Signing in only ever starts from a page (see newLogin)
 		onDeviceCode: () => {
 			throw new Error("Not signed in to Floatplane");
 		},
 	},
-	userAgent: `Floatplane-Downloader/${upstream.upstreamVersion} (fork; Inrix, +https://github.com/Inrixia/Floatplane-Downloader), CFNetwork`,
+	userAgent,
 });
 
 // Two requests at once must not both renew the sign-in: the second would use
@@ -36,6 +38,22 @@ fApi.refreshAuthToken = async () => {
 	if (!fApi.authConfig.authToken) throw new Error("Not signed in to Floatplane");
 	refreshing ??= refresh().finally(() => (refreshing = undefined));
 	await refreshing;
+};
+
+/**
+ * One try at signing in, kept apart from the sign-in that's in use: a try that
+ * was stopped can still be approved at Floatplane minutes later, and must not
+ * change anything here then. `accept` makes a finished one the sign-in to use.
+ */
+export const newLogin = (onDeviceCode: OnDeviceCode) => {
+	const attempt = new Floatplane({ baseUrl: config.floatplaneUrl, userAgent, authConfig: { ...app, onDeviceCode } });
+	return {
+		finished: attempt.deviceLogin(),
+		accept: () => {
+			fApi.authConfig.authToken = tokenFile.data.authToken = attempt.authConfig.authToken;
+			tokenFile.save();
+		},
+	};
 };
 
 export const hasToken = () => fApi.authConfig.authToken !== undefined;
