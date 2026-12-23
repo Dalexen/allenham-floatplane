@@ -19,7 +19,7 @@ type Post = { id: string; title: string; channel: string; creator: string; relea
 
 export const startFake = async (port: number, folder: string) => {
 	mkdirSync(folder, { recursive: true });
-	const run = (command: string, ...args: string[]) => execFileSync(command, args, { stdio: ["ignore", "ignore", "inherit"] });
+	const run = (command: string, ...args: string[]) => execFileSync(command, args, { stdio: "pipe" });
 	// prettier-ignore
 	run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", `${folder}/key.pem`, "-out", `${folder}/cert.pem`);
 	for (const [name, size] of [["360p", "640x360"], ["1080p", "1920x1080"]]) {

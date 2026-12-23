@@ -9,7 +9,7 @@
   "scripts": {
     "build": "esbuild ./src/float.ts --bundle --minify-whitespace --minify-syntax --platform=node --target=node22 --format=cjs --outfile=./app/server.js",
     "check": "tsc -p .",
-    "test": "esbuild ./test/unit.ts ./test/end-to-end.ts --bundle --platform=node --target=node22 --format=cjs --outdir=./test-output --out-extension:.js=.cjs && DATA_DIR=./test-output/unit-data MEDIA_DIR=/media TZ=UTC node --test ./test-output/unit.cjs && TZ=UTC node ./test-output/end-to-end.cjs"
+    "test": "esbuild ./test/unit.ts ./test/end-to-end.ts --bundle --platform=node --target=node22 --format=cjs --outdir=./test-output --out-extension:.js=.cjs && DATA_DIR=./test-output/unit-data MEDIA_DIR=/media TZ=UTC node --test --test-reporter=dot ./test-output/unit.cjs && TZ=UTC node ./test-output/end-to-end.cjs"
   },
   "dependencies": {
     "floatplane": "^5.2.8",
