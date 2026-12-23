@@ -78,7 +78,7 @@ const request = async (path: string, init: RequestInit = {}): Promise<{ status: 
 	if (location !== null) return request(location);
 	return { status: response.status, path, html: await response.text() };
 };
-const unescape = (text: string) => text.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const unescape = (text: string) => text.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&middot;/g, "·").replace(/&amp;/g, "&");
 const attribute = (tag: string, name: string) => {
 	const found = new RegExp(`\\s${name}="([^"]*)"`).exec(tag);
 	return found ? unescape(found[1]) : undefined;
@@ -128,6 +128,7 @@ const main = async () => {
 	const fake = await startFake(9443, `${root}/fake`);
 	await startApp(fake.cert, fake.url);
 	let tech = "";
+	let removed = "";
 
 	await step("without a sign-in there is nothing to see", async () => {
 		for (const page of ["/", "/list", "/channels", "/browse", "/settings", "/activity", "/updates"]) {
@@ -270,6 +271,7 @@ const main = async () => {
 		const { html } = await request("/list");
 		const [, firstWaiting] = /action="\/job\/([^/"]+)\/remove"/.exec(html)!;
 		await submit("/list", `/job/${firstWaiting}/remove`);
+		removed = firstWaiting.replace("video-main", "");
 		await says("/", "40 waiting");
 		await submit("/channels", `/channels/${creatorId}`, { [`on_${tech}`]: undefined });
 		await says("/", "Nothing in the queue");
@@ -283,11 +285,14 @@ const main = async () => {
 		await submit("/", "/add", { link: "https://www.floatplane.com/post/main40" });
 		await until("the one chosen by hand", () => videos().length === 11);
 		await submit("/channels", `/channels/${creatorId}`, { [`keep_${tech}`]: "7", [`back_${tech}`]: "25" });
-		await until("the last week", () => videos().filter((file) => file.startsWith("Example Tech/")).length === 10, 60);
+		// The last week's, without the one removed by hand before, plus the two chosen by hand
+		const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+		const expected = fake.posts.filter(({ id, channel, released }) => channel === "c-main" && id !== `main${removed}` && (released.getTime() > weekAgo || id === "main30" || id === "main40")).length;
+		const kept = () => videos().filter((file) => file.startsWith("Example Tech/"));
+		await until("the last week", () => kept().length === expected);
 		await wait(1500);
-		const kept = videos().filter((file) => file.startsWith("Example Tech/"));
-		// 7 from the last week (main0-6; main6 is on the edge), today's, and two chosen by hand
-		assert.ok(kept.some((file) => file.includes("number 30")) && kept.some((file) => file.includes("number 40")));
+		assert.equal(kept().length, expected);
+		assert.ok(kept().some((file) => file.includes("number 30")) && kept().some((file) => file.includes("number 40")));
 		const [, someVideo] = /action="\/video\/([^/"]+)\/delete"/.exec((await request("/list")).html)!;
 		const before = files().length;
 		await submit("/list", `/video/${someVideo}/delete`);
@@ -297,6 +302,7 @@ const main = async () => {
 
 	await step("the sign-in was renewed properly, and stayed with Floatplane", async () => {
 		assert.equal(fake.badRefreshes, 0);
+		assert.equal(fake.leaks, 0);
 		assert.equal(fake.agents.size, 1);
 	});
 

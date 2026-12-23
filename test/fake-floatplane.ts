@@ -21,7 +21,7 @@ export const startFake = async (port: number, folder: string) => {
 	mkdirSync(folder, { recursive: true });
 	const run = (command: string, ...args: string[]) => execFileSync(command, args, { stdio: "pipe" });
 	// prettier-ignore
-	run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", `${folder}/key.pem`, "-out", `${folder}/cert.pem`);
+	run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", `${folder}/key.pem`, "-out", `${folder}/cert.pem`);
 	for (const [name, size] of [["360p", "640x360"], ["1080p", "1920x1080"]]) {
 		// prettier-ignore
 		run("ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${size}:rate=25`, "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", `${folder}/${name}.mp4`);
@@ -30,6 +30,8 @@ export const startFake = async (port: number, folder: string) => {
 
 	const url = `https://localhost:${port}`;
 	const issuer = `${url}/realms/floatplane`;
+	// Videos and pictures come from another address, like the real ones
+	const files = `https://127.0.0.1:${port}`;
 	const state = {
 		url,
 		cert: `${folder}/cert.pem`,
@@ -43,6 +45,8 @@ export const startFake = async (port: number, folder: string) => {
 		/** Stop accepting any sign-in */
 		revoked: false,
 		badRefreshes: 0,
+		/** The sign-in was sent to a download server */
+		leaks: 0,
 		agents: new Set<string>(),
 	};
 
@@ -76,8 +80,8 @@ export const startFake = async (port: number, folder: string) => {
 	/** A new video comes out */
 	const publish = (id: string, title: string, channel = "c-main") => posts.push({ ...post(id, title, channel, 0), released: new Date() });
 
-	const image = { width: 1920, height: 1080, path: `${url}/images/picture.jpeg`, childImages: [{ width: 400, height: 225, path: `${url}/images/small.jpeg` }] };
-	const icon = { width: 640, height: 360, path: `${url}/images/icon.jpeg`, childImages: [] };
+	const image = { width: 1920, height: 1080, path: `${files}/images/picture.jpeg`, childImages: [{ width: 400, height: 225, path: `${files}/images/small.jpeg` }] };
+	const icon = { width: 640, height: 360, path: `${files}/images/icon.jpeg`, childImages: [] };
 	const channel = (id: string, title: string, creator: string, order: number) => ({ id, creator, title, urlname: id, about: `All about <b>${title}</b>`, order, icon, cover: image, card: null, socialLinks: {} });
 	const channels = [
 		channel("c-main", "Example Tech", creatorId, 0),
@@ -170,13 +174,13 @@ export const startFake = async (port: number, folder: string) => {
 			}
 
 			// ---- files, which need no sign-in (their addresses are signed) ----
+			if (/^\/(images|cdn|captions)/.test(path) && req.headers.authorization) state.leaks++;
 			if (path.startsWith("/images/")) {
 				res.writeHead(200, { "Content-Type": "image/jpeg" });
 				return res.end(readFileSync(`${folder}/picture.jpeg`));
 			}
 			if (path.startsWith("/cdn/")) {
 				const [, , id, file] = path.split("/");
-				if (req.headers.authorization) state.badRefreshes++; // the sign-in must not go to download servers
 				return video(res, file, id);
 			}
 			if (path === "/captions.vtt") return res.end("WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n");
@@ -205,16 +209,16 @@ export const startFake = async (port: number, folder: string) => {
 				if (!found) return json(res, { message: "Not found" }, 404);
 				return json(res, { ...summary(found), videoAttachments: found.locked ? [] : found.videos.map((v) => ({ ...v, guid: v.id, type: "video", duration: 2, isProcessing: v.isProcessing ?? false, thumbnail: image })) });
 			}
-			if (path === "/api/v3/content/video") return json(res, { id: query.get("id"), duration: 2, levels: [], textTracks: [{ id: "t", src: `${url}/captions.vtt`, kind: "captions", language: "en", processing: false }] });
+			if (path === "/api/v3/content/video") return json(res, { id: query.get("id"), duration: 2, levels: [], textTracks: [{ id: "t", src: `${files}/captions.vtt`, kind: "captions", language: "en", processing: false }] });
 			if (path === "/api/v3/delivery/info") {
 				const id = query.get("entityId")!;
 				state.deliveries.push(id);
 				const variant = (label: string, order: number) => ({ name: label, label, url: `/cdn/${id}/${label}.mp4?token=secret`, order, hidden: false, enabled: true, meta: {} });
-				return json(res, { groups: [{ origins: [{ url }], variants: [variant("360p", 0), variant("1080p", 1), { ...variant("2160p", 2), url: "", enabled: false }] }] });
+				return json(res, { groups: [{ origins: [{ url: files }], variants: [variant("360p", 0), variant("1080p", 1), { ...variant("2160p", 2), url: "", enabled: false }] }] });
 			}
 			return json(res, { message: `Nothing at ${path}` }, 404);
 		});
 	});
 	await new Promise<void>((listening) => server.listen(port, listening));
-	return Object.assign(state, { publish, close: () => server.close() });
+	return Object.assign(state, { posts, publish, close: () => server.close() });
 };
