@@ -1,0 +1,68 @@
+/* ===========================================================================
+   style.css — Floatplane Downloader's own additions (codename Allenham) to
+   the shared Classic Live theme (classic.css). Names start with "af-".
+   =========================================================================== */
+.af-inline { display: inline-block; margin: 0; }
+.af-bad { color: var(--cl-bad); }
+.af-warn { color: var(--cl-warn); }
+.af-num { width: 120px !important; }
+.af-wide { max-width: 420px; }
+.af-add { display: flex; gap: 8px; }
+.af-add .cl-input { flex: 1; min-width: 0; }
+
+/* The line above the queue: numbers on the left, buttons on the right. */
+.af-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 12px; }
+.af-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.cl-table .cl-progress { margin: 4px 0; max-width: 560px; }
+.af-state { font-variant-numeric: tabular-nums; }
+
+/* The code to compare on Floatplane's page. */
+.af-code { display: inline-block; margin: 6px 0; padding: 6px 16px; border: 1px solid var(--cl-line); border-radius: 4px;
+  background: #f6faff; font: 600 22px/1.4 Consolas, Menlo, monospace; letter-spacing: 3px; user-select: all; }
+
+.af-pic { width: 44px; }
+.af-pic img { display: block; border-radius: 50%; object-fit: cover; }
+.af-on { cursor: pointer; }
+.af-channels select { width: 100%; min-width: 130px; }
+
+/* Browse: a filter line, then a grid of videos. */
+.af-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 0 0 14px; }
+.af-filter label { color: #34495e; font-size: 11px; font-weight: 600; }
+.af-filter .cl-input { display: block; width: auto; min-width: 170px; max-width: 100%; margin-top: 3px; font-size: 12px; font-weight: normal; }
+.af-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
+.af-card { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--cl-line-soft); border-radius: 4px; background: #fff; }
+.af-card:hover { border-color: var(--cl-sel-line); background: var(--cl-hover); }
+.af-card:has(:checked) { border-color: var(--cl-sel-line); background: linear-gradient(to bottom, var(--cl-sel-1), var(--cl-sel-2)); }
+.af-card label { cursor: pointer; }
+.af-card.done label { cursor: default; }
+.af-thumb { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 3px; background: #dbe6f2; }
+.af-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.af-length { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, .75); color: #fff; font-size: 11px; }
+.af-title { display: block; margin-top: 6px; font-weight: 600; overflow-wrap: anywhere; }
+.af-title input { margin: 0 2px 0 0; vertical-align: -2px; }
+.af-foot { display: flex; align-items: center; justify-content: space-between; min-height: 22px; margin-top: auto; }
+/* Stays in view while scrolling through the videos. */
+.af-pickbar { position: sticky; bottom: -30px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px -18px 0; padding: 8px 18px;
+  border-top: 1px solid var(--cl-line); background: linear-gradient(to bottom, var(--cl-bar-1), var(--cl-bar-2)); }
+.af-pages { margin-left: auto; }
+.af-pages a { margin: 0 6px; }
+
+.cl-signin-foot a { color: inherit; text-decoration: underline; }
+
+/* Phones: the pages' list goes on top, tables stack. */
+@media (max-width: 640px) {
+  .cl-body { flex-direction: column; }
+  .cl-nav.af-nav { display: block; width: auto; border-right: 0; border-bottom: 1px solid var(--cl-line); padding: 0; overflow-x: auto; }
+  .af-nav .cl-nav-head { display: none; }
+  .af-nav .cl-navlist { display: flex; gap: 2px; padding: 4px 6px; }
+  .af-nav a.cl-item { flex: none; padding: 6px 8px; }
+  .cl-brand span { display: inline; font-size: 16px; }
+  .af-buttons { margin-left: 0; }
+  .af-channels thead { display: none; }
+  .af-channels tr { display: grid; grid-template-columns: 44px 1fr; padding: 8px 6px; border-bottom: 1px solid var(--cl-line-soft); }
+  .af-channels td { border: 0; padding: 3px 0; }
+  .af-channels td:nth-child(n+3) { grid-column: 2; }
+  .af-cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .af-filter label, .af-filter .cl-input { width: 100%; }
+  .af-pickbar { margin: 14px -10px 0; padding: 8px 10px; }
+}

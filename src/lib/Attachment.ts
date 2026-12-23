@@ -1,41 +1,63 @@
-import db from "@inrixia/db";
-import { nPad, ValueOfA } from "@inrixia/helpers";
+import { readdir, rename, rmdir, unlink } from "fs/promises";
+import { basename, dirname } from "path";
 import sanitize from "sanitize-filename";
-import { args, settings } from "./helpers/index";
+import { config } from "./config";
+import { makeFolder, nll, nPad } from "./files";
+import { JsonFile } from "./JsonFile";
 
-import { basename, dirname, extname } from "path";
-
-import { readdir, rename, unlink } from "fs/promises";
-import { nll } from "./logging/ProgressLogger";
-
-type AttachmentInfo = {
+export type AttachmentInfo = {
 	partialBytes?: number;
 	muxedBytes?: number;
 	filePath: string;
 	releaseDate: number;
 	videoTitle: string;
 	channelTitle: string;
+	postId?: string;
+	/** Chosen by hand: "keep for … days" doesn't delete it */
+	picked?: boolean;
+	finishedAt?: number;
 };
 
-type AttachmentAttributes = {
+export type AttachmentAttributes = {
 	attachmentId: string;
 	videoTitle: string;
 	channelTitle: string;
 	releaseDate: Date;
+	postId?: string;
+	picked?: boolean;
 };
 
-enum Extensions {
-	Muxed = ".mp4",
-	Partial = ".partial",
-	NFO = ".nfo",
-	Thumbnail = ".png",
-	Caption = ".vtt",
-}
+const db = new JsonFile<Record<string, AttachmentInfo>>(`${config.dataDir}/attachments.json`, {}, 0o600);
+
+const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+/** Shorten text to at most `max` bytes, without cutting a character in half. */
+const cut = (text: string, max: number) => {
+	const characters = Array.from(text);
+	while (bytes(characters.join("")) > max) characters.pop();
+	return characters.join("").trim();
+};
+
+/** Jellyfin treats files with these endings as extras, not episodes. */
+const extrasEnding = /(?:[-._ ](?:trailer|sample)|[-._](?:scene|clip|interview|behindthescenes|deleted|deletedscene|featurette|short|extra|other|theme))$/i;
+
+export const showFolder = (channelTitle: string) => `${config.mediaDir}/${sanitize(channelTitle).trim() || "Floatplane"}`;
+/** Month, day, hour and minute: unique within a show's year, and in the order they came out. */
+export const episodeNumber = (date: Date) => `${nPad(date.getMonth() + 1)}${nPad(date.getDate())}${nPad(date.getHours())}${nPad(date.getMinutes())}`;
+
+/**
+ * Where a video goes, without the ending. Jellyfin's layout for shows:
+ *   Show/Season 2026/Show - S2026E12231830 - Title
+ */
+export const videoPath = ({ channelTitle, videoTitle, releaseDate }: Pick<AttachmentAttributes, "channelTitle" | "videoTitle" | "releaseDate">) => {
+	const show = basename(showFolder(channelTitle));
+	const start = `${show} - S${releaseDate.getFullYear()}E${episodeNumber(releaseDate)} - `;
+	// File names can be 255 bytes; leave room for endings such as "-thumb.jpeg"
+	let title = cut(sanitize(videoTitle.replace(/ - /g, " ").replace(/[\\/]/g, " ")), 215 - bytes(start)) || "Untitled";
+	if (extrasEnding.test(title)) title += " (video)";
+	return `${config.mediaDir}/${show}/Season ${releaseDate.getFullYear()}/${start}${title}`;
+};
 
 export class Attachment implements AttachmentAttributes {
-	private static readonly AttachmentsDB: Record<string, AttachmentInfo> = db<Record<string, AttachmentInfo>>(`${args.dbPath}/attachments.json`);
-	public static readonly Extensions = Extensions;
-
 	public readonly attachmentId: string;
 	public readonly channelTitle: string;
 	public readonly videoTitle: string;
@@ -44,96 +66,92 @@ export class Attachment implements AttachmentAttributes {
 	public readonly filePath: string;
 	public readonly folderPath: string;
 
+	/** Jellyfin's picture for an episode, without the ending */
 	public readonly artworkPath: string;
 	public readonly nfoPath: string;
 	public readonly partialPath: string;
+	public readonly muxingPath: string;
 	public readonly muxedPath: string;
 
-	constructor({ attachmentId, channelTitle, videoTitle, releaseDate }: AttachmentAttributes) {
+	constructor({ attachmentId, channelTitle, videoTitle, releaseDate, postId, picked }: AttachmentAttributes) {
 		this.attachmentId = attachmentId;
 		this.channelTitle = channelTitle;
 		this.releaseDate = releaseDate;
 		this.videoTitle = videoTitle;
 
-		this.filePath = this.formatFilePath(settings.filePathFormatting);
+		this.filePath = videoPath(this);
+		this.folderPath = dirname(this.filePath);
 
-		// Ensure filePath is not exceeding maximum length
-		if (this.filePath.length > 250) this.filePath = this.filePath.substring(0, 250);
+		this.artworkPath = `${this.filePath}-thumb`;
+		this.nfoPath = `${this.filePath}.nfo`;
+		// Jellyfin ignores files with these two endings, so it never sees half a video
+		this.partialPath = `${this.filePath}.partial`;
+		this.muxingPath = `${this.filePath}.muxing`;
+		this.muxedPath = `${this.filePath}.mp4`;
 
-		this.folderPath = this.filePath.substring(0, this.filePath.lastIndexOf("/"));
-
-		this.artworkPath = `${this.filePath}${settings.artworkSuffix}`;
-		this.nfoPath = `${this.filePath}${Extensions.NFO}`;
-		this.partialPath = `${this.filePath}${Extensions.Partial}`;
-		this.muxedPath = `${this.filePath}${Extensions.Muxed}`;
-
-		const attachmentInfo = (Attachment.AttachmentsDB[this.attachmentId] ??= {
-			releaseDate: this.releaseDate.getTime(),
+		const info = (db.data[attachmentId] ??= {
+			releaseDate: releaseDate.getTime(),
 			filePath: this.filePath,
-			videoTitle: this.videoTitle,
-			channelTitle: this.channelTitle,
+			videoTitle,
+			channelTitle,
 		});
-		// If the attachment existed on another path then move it.
-		if (attachmentInfo.filePath !== this.filePath) {
-			rename(this.artworkPath.replace(this.filePath, attachmentInfo.filePath), this.artworkPath).catch(nll);
-			rename(this.partialPath.replace(this.filePath, attachmentInfo.filePath), this.partialPath).catch(nll);
-			rename(this.muxedPath.replace(this.filePath, attachmentInfo.filePath), this.muxedPath).catch(nll);
-			rename(this.nfoPath.replace(this.filePath, attachmentInfo.filePath), this.nfoPath).catch(nll);
-			attachmentInfo.filePath = this.filePath;
-		}
-		if (attachmentInfo.videoTitle !== this.videoTitle) attachmentInfo.videoTitle = this.videoTitle;
+		info.postId ??= postId;
+		if (picked) info.picked = true;
+		db.saveSoon();
 	}
 
-	public static find(filter: (attachment: AttachmentInfo) => boolean) {
-		return Object.entries(this.AttachmentsDB)
-			.map(([attachmentId, attachmentInfo]) => ({
-				attachmentId,
-				...attachmentInfo,
-			}))
-			.filter(filter);
+	/** If the video was saved under another name (its title changed), move it. */
+	public async moveFromOldPath() {
+		const info = this.attachmentInfo();
+		if (info.filePath === this.filePath) return;
+		const files = await Attachment.filesAt(info.filePath);
+		if (files.length > 0) await makeFolder(this.folderPath);
+		for (const file of files) await rename(file, `${this.filePath}${file.slice(info.filePath.length)}`);
+		info.filePath = this.filePath;
+		info.videoTitle = this.videoTitle;
+		info.channelTitle = this.channelTitle;
+		db.saveSoon();
+	}
+
+	public static all() {
+		return Object.entries(db.data).map(([attachmentId, info]) => ({ attachmentId, ...info }));
+	}
+	public static get(attachmentId: string): AttachmentInfo | undefined {
+		return db.data[attachmentId];
 	}
 
 	public attachmentInfo(): AttachmentInfo {
-		return Attachment.AttachmentsDB[this.attachmentId];
+		return db.data[this.attachmentId];
 	}
-	public async delete() {
-		await Promise.allSettled([unlink(this.partialPath), unlink(this.muxedPath), unlink(this.nfoPath), unlink(this.artworkPath)]);
-		delete Attachment.AttachmentsDB[this.attachmentId];
-	}
-
-	public static FilePathOptions = ["%channelTitle%", "%year%", "%month%", "%day%", "%hour%", "%minute%", "%second%", "%videoTitle%"] as const;
-	protected formatFilePath(string: string): string {
-		const formatLookup: Record<ValueOfA<typeof Attachment.FilePathOptions>, string> = {
-			"%channelTitle%": sanitize(this.channelTitle),
-			"%year%": this.releaseDate.getFullYear().toString(),
-			"%month%": nPad(this.releaseDate.getMonth() + 1),
-			"%day%": nPad(this.releaseDate.getDate()),
-			"%hour%": nPad(this.releaseDate.getHours()),
-			"%minute%": nPad(this.releaseDate.getMinutes()),
-			"%second%": nPad(this.releaseDate.getSeconds()),
-			"%videoTitle%": sanitize(this.videoTitle.replace(/ - /g, " ").replace(/\//g, " ").replace(/\\/g, " ")),
-		};
-
-		for (const [match, value] of Object.entries(formatLookup)) {
-			string = string.replace(new RegExp(match, "g"), value);
-		}
-		return string;
+	public saveInfo(changes: Partial<AttachmentInfo>) {
+		Object.assign(this.attachmentInfo(), changes);
+		db.save();
 	}
 
-	public async artworkFileExtension() {
-		const fileDir = dirname(this.artworkPath);
-		const fileName = basename(this.artworkPath);
+	/** Every file that belongs to the video at `filePath`: video, metadata, picture, captions. */
+	private static async filesAt(filePath: string) {
+		const folder = dirname(filePath);
+		const name = basename(filePath);
+		const files = await readdir(folder).catch(() => []);
+		return files.filter((file) => file.startsWith(`${name}.`) || file.startsWith(`${name}-thumb.`)).map((file) => `${folder}/${file}`);
+	}
 
-		const filesInDir = await readdir(fileDir);
-		const matchingFile = filesInDir.find(
-			(file) =>
-				file.startsWith(fileName) &&
-				!file.endsWith(Extensions.NFO) &&
-				!file.endsWith(Extensions.Partial) &&
-				!file.endsWith(Extensions.Muxed) &&
-				!file.endsWith(Extensions.Caption)
-		);
-		if (matchingFile) return extname(matchingFile);
-		return undefined;
+	/** Delete a video and everything saved with it. Returns how many files that was. */
+	public static async delete(attachmentId: string) {
+		const info = db.data[attachmentId];
+		if (info === undefined) return 0;
+		const files = await this.filesAt(info.filePath);
+		for (const file of files) await unlink(file);
+		// The season's folder too, if that was the last one in it (rmdir only removes empty folders)
+		await rmdir(dirname(info.filePath)).catch(nll);
+		delete db.data[attachmentId];
+		db.save();
+		return files.length;
+	}
+
+	public async artworkFile() {
+		const files = await Attachment.filesAt(this.filePath);
+		return files.find((file) => file.startsWith(`${this.artworkPath}.`));
 	}
 }
+

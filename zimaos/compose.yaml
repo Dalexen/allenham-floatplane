@@ -1,0 +1,80 @@
+# =============================================================================
+# Floatplane Downloader (codename Allenham) for ZimaOS / CasaOS.
+# In the dashboard: App Store › Custom install (the "+" button) › Import, paste
+# this file, Install. The app downloads its own code from this project's
+# GitHub releases the first time it starts, and ffmpeg from Alpine Linux.
+#   Videos:               /DATA/Media/Floatplane  (add this folder to Jellyfin)
+#   Settings, sign-ins:   /DATA/AppData/allenham/data
+# Open it from the dashboard tile, or http://<server>:8101
+# =============================================================================
+name: allenham
+services:
+  allenham:
+    container_name: allenham-floatplane
+    image: node:22-alpine
+    working_dir: /app
+    restart: unless-stopped
+    # Install ffmpeg and (or update) the app from the GitHub release, then start it.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        apk add --no-cache ffmpeg >/dev/null
+        # The version to install. Written out in full on each line below, because ZimaOS
+        # expands "$" variables in this command a second time, which would blank them.
+        # Installed when the app has no version or an older one: a newer release
+        # installed from the app's Updates page is kept.
+        if [ ! -s /app/VERSION ] || node -e 'const c=require("fs").readFileSync("/app/VERSION","utf8").trim().split(/[.-]/).map(Number),w=[1,0,0];for(let i=0;i<3;i++){if((c[i]||0)!==w[i])process.exit((c[i]||0)<w[i]?0:1)}process.exit(1)'; then
+          echo "Installing Floatplane Downloader 1.0.0"
+          rm -rf /tmp/af && mkdir -p /tmp/af
+          wget -qO- "https://github.com/Dalexen/allenham-floatplane/releases/download/v1.0.0/allenham-floatplane.tar.gz" | tar xz -C /tmp/af
+          rm -rf /app/* && cp -r /tmp/af/*/app/. /app/ && echo "1.0.0" > /app/VERSION
+        fi
+        exec node server.js
+    stop_grace_period: 20s
+    ports:
+      - target: 8101
+        published: "8101"
+        protocol: tcp
+    environment:
+      # Video dates and episode numbers use this time zone. Set it before the first download.
+      TZ: UTC
+      # Jellyfin's user and group on the server: new files are given to them.
+      PUID: "1000"
+      PGID: "1000"
+      # What the videos folder is called on the app's pages.
+      MEDIA_LABEL: Media/Floatplane
+      # Sign in with WebMail accounts (e.g. http://192.168.1.20:8085); empty = this app's own admin password.
+      WEBMAIL_URL: ""
+      # The Accounts app's address (e.g. http://192.168.1.20:8094). Empty: found by itself on this server.
+      ACCOUNTS_URL: ""
+    volumes:
+      - type: bind
+        source: /DATA/AppData/allenham/app
+        target: /app
+      - type: bind
+        source: /DATA/AppData/allenham/data
+        target: /data
+      - type: bind
+        source: /DATA/Media/Floatplane
+        target: /media
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: allenham
+  author: Allenham Floatplane contributors
+  developer: Allenham Floatplane contributors
+  category: Downloader
+  title:
+    en_us: Floatplane Downloader
+  tagline:
+    en_us: Floatplane videos in your Jellyfin
+  description:
+    en_us: Downloads videos from the Floatplane channels you subscribe to, named and described so Jellyfin shows them as TV shows. Choose channels to follow, or pick single videos. Based on Inrixia's Floatplane Downloader; not connected with Floatplane.
+  icon: https://raw.githubusercontent.com/Dalexen/allenham-floatplane/master/app/public/icon.svg
+  scheme: http
+  port_map: "8101"
+  index: /

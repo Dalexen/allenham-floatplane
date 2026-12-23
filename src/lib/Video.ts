@@ -1,438 +1,267 @@
-import { Counter, Gauge } from "@prometheus-io/client";
-import chalk from "chalk-template";
-import { exec as execCallback, execFile } from "child_process";
-import type { Progress } from "got";
+import { execFile } from "child_process";
+import { createWriteStream } from "fs";
+import { rename, unlink, utimes, writeFile } from "fs/promises";
 import { htmlToText } from "html-to-text";
 import { extension } from "mime-types";
+import { Transform } from "stream";
+import { pipeline } from "stream/promises";
 import { ThrottleGroup, type ThrottleOptions } from "stream-throttle";
-import { promisify } from "util";
-import builder from "xmlbuilder2";
+import { create } from "xmlbuilder2";
 
-import { createWriteStream } from "fs";
-import { mkdir, stat, unlink, utimes, writeFile } from "fs/promises";
+import type { DeliveryResponse } from "floatplane/cdn";
 
-import { Attachment } from "./Attachment";
-
-import { nPad, Semaphore } from "@inrixia/helpers";
-
-import { args, fApi, settings } from "./helpers/index";
-import { Selector } from "./helpers/Selector";
-import { updatePlex } from "./helpers/updatePlex";
-
-import { ProgressBars } from "./logging/ProgressBars";
-import { ProgressHeadless } from "./logging/ProgressConsole";
-import { nll, ProgressLogger, withContext } from "./logging/ProgressLogger";
-
-import type { VideoContent } from "floatplane/content";
-import { ffmpegPath } from "./helpers/fetchFFMPEG";
-import { fileExists } from "./helpers/fileExists";
-import { discordEmbed, discordMessage } from "./notifications/discord";
-import { telegramMsg } from "./notifications/telegram";
-
-const exec = promisify(execCallback);
-const sleep = promisify(setTimeout);
-
-const promQueued = new Gauge({
-	name: "queued",
-	help: "Videos waiting to download",
-});
-const pendingErrors = new Map<string, number>();
-const previouslyCollectedErrors = new Set<string>();
-const promErrors = new Gauge({
-	name: "errors",
-	help: "Video errors observed since the previous metrics collection",
-	labelNames: ["message"],
-	collect() {
-		for (const message of previouslyCollectedErrors) this.remove({ message });
-		previouslyCollectedErrors.clear();
-
-		for (const [message, count] of pendingErrors) {
-			this.set({ message }, count);
-			previouslyCollectedErrors.add(message);
-		}
-		pendingErrors.clear();
-	},
-});
-const promDownloadedTotal = new Counter({
-	name: "downloaded_total",
-	help: "Videos downloaded",
-});
-const promDownloadedBytes = new Counter({
-	name: "downloaded_bytes_total",
-	help: "Video downloaded bytes",
-});
+import { Attachment, episodeNumber, type AttachmentAttributes } from "./Attachment";
+import { config } from "./config";
+import { fileBytes, fileExists, makeFolder, nll, nPad, own, xmlText } from "./files";
+import { fApi } from "./floatplane";
+import { Limiter } from "./Limiter";
+import { settings } from "./settings";
 
 enum VideoState {
 	Missing,
 	Partial,
 	Muxed,
 }
-export type VideoInfo = {
+export type VideoInfo = AttachmentAttributes & {
+	postId: string;
 	description: string;
 	artworkUrl?: string;
-	attachmentId: string;
-	channelTitle: string;
-	videoTitle: string;
-	releaseDate: Date;
-	textTracks?: VideoContent["textTracks"];
+	creatorTitle: string;
+	/** Seconds */
+	duration?: number;
+};
+
+export type Progress = {
+	/** What it's doing, in a few words */
+	step: string;
+	/** Bytes so far, and in all (0: not known yet) */
+	bytes: number;
+	total: number;
 };
 
 const byteToMbits = 131072;
 
+/** An error's text, without the long signed addresses that can be in it. */
+export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/(https?:\/\/[^\s/?#"')]+)[^\s"')]*/g, "$1");
+
+/** Say what was being done when it went wrong. Keeps the original error as the cause. */
+const withContext = (context: string) => (err: unknown) => {
+	throw new Error(`${context}: ${errorText(err)}`, { cause: err });
+};
+
+type Group = DeliveryResponse["groups"][number];
+type Variant = Group["variants"][number];
+
+/** A variant's height in lines: "1080p" → 1080 */
+const heightOf = ({ label, name }: Variant) => {
+	const text = `${label} ${name}`;
+	if (/\b4k\b/i.test(text)) return 2160;
+	return Number(/(\d{3,4})(?:p|\b)/.exec(text)?.[1] ?? 0);
+};
+
+/** The best quality that isn't above the one asked for, or else the lowest there is. */
+export const pickVariant = (variants: Variant[], quality: string): Variant | undefined => {
+	const usable = variants
+		.filter(({ url, hidden, enabled }) => url !== "" && !hidden && enabled !== false)
+		.sort((a, b) => heightOf(b) - heightOf(a) || (b.order ?? 0) - (a.order ?? 0));
+	return usable.find((variant) => heightOf(variant) <= Number(quality)) ?? usable.at(-1);
+};
+
 export class Video extends Attachment {
-	public readonly description: string;
-	public readonly artworkUrl?: string;
-	public readonly textTracks?: VideoContent["textTracks"];
+	public static readonly State = VideoState;
 
-	public static State = VideoState;
+	// Floatplane allows about two of these requests a minute
+	private static readonly Deliveries = new Limiter(2, config.deliveryWindowMs);
 
-	private static readonly MaxRetries = 1;
-	private static readonly DownloadThreads = 8;
-
-	private static readonly DownloadSemaphore = new Semaphore(this.DownloadThreads);
-
-	private static readonly ThrottleOptions: ThrottleOptions = { rate: settings.maxDownloadSpeed * byteToMbits };
-	private static readonly ThrottleGroup = settings.maxDownloadSpeed > -1 ? new ThrottleGroup(Video.ThrottleOptions) : undefined;
-
-	private static readonly ProgressLogger: typeof ProgressHeadless | typeof ProgressBars = args.headless ? ProgressHeadless : ProgressBars;
-	private readonly logger = new Video.ProgressLogger(this.videoTitle);
-
-	// Static cache of instances
-	public static readonly Videos: Record<string, Video> = {};
-	public static getOrCreate(videoInfo: VideoInfo): Video {
-		if (this.Videos[videoInfo.attachmentId] !== undefined) return this.Videos[videoInfo.attachmentId];
-		return (this.Videos[videoInfo.attachmentId] = new this(videoInfo));
+	private static throttle?: { speedLimit: number; group: ThrottleGroup };
+	/** One speed limit shared by all downloads. */
+	private static throttleGroup() {
+		const { speedLimit } = settings;
+		if (speedLimit <= 0) return undefined;
+		if (this.throttle?.speedLimit !== speedLimit) this.throttle = { speedLimit, group: new ThrottleGroup({ rate: speedLimit * byteToMbits }) };
+		return this.throttle.group;
 	}
 
-	private constructor(videoInfo: VideoInfo) {
-		super(videoInfo);
-
-		this.description = videoInfo.description;
-		this.artworkUrl = videoInfo.artworkUrl;
-		this.textTracks = videoInfo.textTracks;
-		// Ensure onError is bound to this instance
-		this.onError = this.onError.bind(this);
+	constructor(
+		private readonly info: VideoInfo,
+		private readonly signal: AbortSignal,
+		private readonly onProgress: (progress: Partial<Progress>) => void,
+	) {
+		super(info);
 	}
 
+	/** Download the video and what Jellyfin shows with it. */
 	public async download() {
-		promQueued.inc();
-		const release = await Video.DownloadSemaphore.obtain();
-		try {
-			// Make sure the folder for the video exists
-			await mkdir(this.folderPath, { recursive: true }).catch((err) => this.onError(err, true));
-			if (settings.extras.saveNfo) {
-				await this.saveNfo().catch(withContext(`Saving .nfo file`)).catch(this.onError);
-			}
-			if (settings.extras.downloadArtwork) {
-				await this.downloadArtwork().catch(withContext(`Downloading artwork`)).catch(this.onError);
-			}
-			if (settings.extras.downloadCaptions) {
-				await this.downloadCaptions().catch(withContext(`Downloading captions`)).catch(this.onError);
-			}
-			if ((await this.getState()) === Video.State.Muxed) {
-				this.logger.done(chalk`{green Exists! Skipping}`);
-				return;
-			}
-			for (let retries = 0; retries < Video.MaxRetries; retries++) {
-				try {
-					switch (await this.getState()) {
-						case Video.State.Missing: {
-							await this.onMissing().catch(withContext(`Downloading missing video`));
-						}
-						// eslint-disable-next-line no-fallthrough
-						case Video.State.Partial: {
-							this.logger.log("Muxing ffmpeg metadata...");
-							await this.muxffmpegMetadata().catch(withContext(`Muxing ffmpeg metadata`));
+		await makeFolder(this.folderPath);
+		await this.moveFromOldPath();
 
-							if (settings.postProcessingCommand !== "") {
-								this.logger.log(`Running settings.postProcessingCommand...`);
-								await this.postProcessingCommand().catch(withContext(`postProcessingCommand`));
-							}
+		const state = await this.getState();
+		// The metadata first: Jellyfin looks for it the moment the video appears
+		await this.saveNfo().catch(withContext("Saving the metadata"));
+		// Without its picture or captions a video is still worth having
+		await this.downloadArtwork().catch((err) => console.error(`[${this.videoTitle}] No picture: ${errorText(err)}`));
+		if (settings.captions) await this.downloadCaptions().catch((err) => console.error(`[${this.videoTitle}] No captions: ${errorText(err)}`));
+		this.signal.throwIfAborted();
+		if (state === VideoState.Muxed) return;
 
-							if (settings.plex.enabled) {
-								await updatePlex().catch(withContext(`Updating plex`));
-							}
-						}
-					}
-					telegramMsg(`Downloaded ${this.videoTitle} from ${this.channelTitle}`);
-					discordEmbed("New video downloaded", this);
-					this.logger.done(chalk`{cyan Downloaded!}`);
-					promDownloadedTotal.inc();
-					break;
-				} catch (err) {
-					this.onError(err);
-					if (retries < Video.MaxRetries) await sleep(5000);
-				}
-			}
-		} finally {
-			release();
-			promQueued.dec();
-		}
-	}
-
-	private onError(err: unknown, throwAfterLog = false) {
-		const errStatement = this.logger.error(err);
-		console.error(`[${this.videoTitle}]`, errStatement);
-
-		const errStr = ProgressLogger.sanitizeError(err);
-		pendingErrors.set(errStr, (pendingErrors.get(errStr) ?? 0) + 1);
-
-		const message = `Error downloading ${this.videoTitle} from ${this.channelTitle}: ${errStr}`;
-		telegramMsg(message);
-		discordMessage(message);
-
-		if (throwAfterLog) throw err;
-	}
-
-	private async onMissing() {
-		this.logger.log("Waiting on delivery cdn...");
-		const downloadRequest = await this.getVideoStream(settings.floatplane.videoResolution);
-
-		// Pipe the download to the file once response starts
-		const writeStream = createWriteStream(this.partialPath);
-
-		// Throttle if enabled
-		if (Video.ThrottleGroup) {
-			// @ts-expect-error Type is wrong, this needs to be called with no arguments
-			const throttle = Video.ThrottleGroup.throttle();
-			downloadRequest.pipe(throttle).pipe(writeStream);
-		} else downloadRequest.pipe(writeStream);
-
-		let downloadedBytes = 0;
-		const onDownloadProgress = (progress: Progress) => {
-			const bytesSinceLast = progress.transferred - downloadedBytes;
-			downloadedBytes = progress.transferred;
-			promDownloadedBytes.inc(bytesSinceLast);
-			this.logger.onDownloadProgress(downloadRequest.downloadProgress, bytesSinceLast);
-		};
-
-		let downloadInterval: NodeJS.Timeout;
-		downloadRequest.once("downloadProgress", (downloadProgress: Progress) => {
-			this.logger.log("Download started!");
-			downloadInterval = setInterval(() => onDownloadProgress(downloadRequest.downloadProgress), 250);
-			onDownloadProgress(downloadProgress);
-		});
-
-		await new Promise((res, rej) => {
-			downloadRequest.once("end", res);
-			downloadRequest.once("error", rej);
-		}).finally(() => {
-			clearInterval(downloadInterval);
-			onDownloadProgress(downloadRequest.downloadProgress);
-		});
-
-		this.logger.log("Download complete!");
-	}
-
-	private static async pathBytes(path: string) {
-		const { size } = await stat(path).catch(() => ({ size: -1 }));
-		return size;
+		if (state === VideoState.Missing) await this.fetchVideo().catch(withContext("Downloading"));
+		this.onProgress({ step: "Finishing" });
+		await this.mux().catch(withContext("Finishing the file"));
 	}
 
 	public async getState() {
-		const attrStore = await this.attachmentInfo();
-
-		const muxedBytes = await Video.pathBytes(this.muxedPath);
-		// If considerAllNonPartialDownloaded is true, return true if the file exists. Otherwise check if the file is the correct size
-		if (settings.extras.considerAllNonPartialDownloaded && muxedBytes !== -1) attrStore.muxedBytes = muxedBytes;
-		if (attrStore.muxedBytes === muxedBytes) return VideoState.Muxed;
-
-		const partialBytes = await Video.pathBytes(this.partialPath);
-		if (attrStore.partialBytes === partialBytes) return VideoState.Partial;
-
+		const info = this.attachmentInfo();
+		if (info.muxedBytes !== undefined && info.muxedBytes === (await fileBytes(this.muxedPath))) return VideoState.Muxed;
+		if (info.partialBytes !== undefined && info.partialBytes === (await fileBytes(this.partialPath))) return VideoState.Partial;
 		return VideoState.Missing;
+	}
+
+	/** Remove what a stopped download left behind. A finished video is kept. */
+	public async cleanUp() {
+		if ((await this.getState()) !== VideoState.Muxed) await Attachment.delete(this.attachmentId);
 	}
 
 	public async saveNfo() {
 		if (await fileExists(this.nfoPath)) return;
-		this.logger.log("Saving .nfo");
-
-		let season = "";
-		let episode = "";
-		const match = /S(\d+)E(\d+)/i.exec(this.nfoPath);
-		if (match !== null) {
-			season = match[1];
-			episode = match[2];
-		}
-		const nfo = builder
-			.create()
-			.ele("episodedetails")
-			.ele("title")
-			.txt(this.videoTitle)
-			.up()
-			.ele("showtitle")
-			.txt(this.channelTitle)
-			.up()
-			.ele("description")
-			.txt(htmlToText(this.description))
-			.up()
-			.ele("plot") // Kodi/Plex NFO format uses `plot` as the episode description
-			.txt(htmlToText(this.description))
-			.up()
-			.ele("aired") // format: yyyy-mm-dd required for Kodi/Plex
-			.txt(this.releaseDate.getFullYear().toString() + "-" + nPad(this.releaseDate.getMonth() + 1) + "-" + nPad(this.releaseDate.getDate()))
-			.up()
-			.ele("season")
-			.txt(season)
-			.up()
-			.ele("episode")
-			.txt(episode)
-			.up()
-			.end({ prettyPrint: true });
+		const { releaseDate, info } = this;
+		const date = `${releaseDate.getFullYear()}-${nPad(releaseDate.getMonth() + 1)}-${nPad(releaseDate.getDate())}`;
+		const nfo = create({ version: "1.0", encoding: "UTF-8", standalone: true }, {
+			episodedetails: {
+				title: xmlText(this.videoTitle),
+				showtitle: xmlText(this.channelTitle),
+				season: releaseDate.getFullYear(),
+				episode: Number(episodeNumber(releaseDate)),
+				plot: xmlText(htmlToText(info.description, { wordwrap: false })),
+				aired: date,
+				...(info.duration ? { runtime: Math.max(1, Math.round(info.duration / 60)) } : {}),
+				studio: xmlText(info.creatorTitle),
+				uniqueid: { "@type": "floatplane", "@default": "true", "#": this.attachmentId },
+				// Jellyfin: use this as it is, don't look the title up online
+				lockdata: "true",
+			},
+		}).end({ prettyPrint: true });
 		await writeFile(this.nfoPath, nfo, "utf8");
-		await utimes(this.nfoPath, new Date(), this.releaseDate);
-		this.logger.log("Saved .nfo");
+		await own(this.nfoPath);
 	}
 
 	public async downloadArtwork() {
-		if (!this.artworkUrl) return;
-		// If the file already exists
-		if (await this.artworkFileExtension()) return;
-		this.logger.log("Saving artwork");
-
-		// Fetch the thumbnail and get its content type
-		const response = await fApi.got(this.artworkUrl, { responseType: "buffer" });
-		const contentType = response.headers["content-type"];
-
-		// Map the content type to a file extension
-		const fileExtension = contentType ? `.${extension(contentType)}` : Attachment.Extensions.Thumbnail;
-
-		// Update the artworkPath with the correct file extension
-		const artworkPathWithExtension = `${this.artworkPath}${fileExtension}`;
-
-		// Save the thumbnail with the correct file extension
-		await writeFile(artworkPathWithExtension, Uint8Array.from(response.body));
-		await utimes(artworkPathWithExtension, new Date(), this.releaseDate);
-		this.logger.log("Saved artwork");
+		if (!this.info.artworkUrl || (await this.artworkFile())) return;
+		await saveImage(this.info.artworkUrl, this.artworkPath, this.signal);
 	}
 
-	private *captionsFiles() {
-		if (this.textTracks === undefined) return;
-		const captions = this.textTracks.filter((track) => track.kind === "captions");
-		if (captions.length === 0) return;
-		for (const caption of captions) {
-			const path = `${this.filePath}${caption.language ? `.${caption.language}` : ""}.vtt`;
-			yield { ...caption, path };
-		}
-	}
 	private async downloadCaptions() {
-		this.logger.log("Saving captions");
-		for (const { path, src } of this.captionsFiles()) {
+		const { textTracks } = await fApi.content.video(this.attachmentId);
+		for (const { src, kind, language, processing } of textTracks ?? []) {
+			if (!/^captions?$|^subtitles?$/i.test(kind) || processing || !src) continue;
+			const path = `${this.filePath}${/^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(language ?? "") ? `.${language}` : ""}.vtt`;
 			if (await fileExists(path)) continue;
-			const captionContent = await fetch(src).then((res) => res.text());
-			await writeFile(path, captionContent, "utf8");
+			const response = await fetch(src, { signal: this.signal });
+			if (!response.ok) throw new Error(`the captions server answered ${response.status}`);
+			await writeFile(path, await response.text(), "utf8");
+			await own(path);
 		}
-		this.logger.log("Saved captions");
 	}
 
-	// The number of available slots for making delivery requests,
-	// limiting the rate of requests to avoid exceeding the API rate limit.
-	private static DeliveryTimeout = 65000;
-	private static DeliverySemaphore = new Semaphore(2);
-	private async getDelivery() {
-		// Ensure that we only call the delivery endpoint twice a minute at most
-		const release = await Video.DeliverySemaphore.obtain();
+	private async getDownloadUrl() {
+		this.onProgress({ step: "Waiting for Floatplane", bytes: 0, total: 0 });
+		await Video.Deliveries.next(this.signal);
+		// The first group is the video; there has never been a second
+		const group = (await fApi.cdn.delivery("download", this.attachmentId)).groups?.[0];
+		if (group === undefined) throw new Error("Floatplane offers no download for this video");
 
-		// Send download request video, assume the first video attached is the actual video as most will not have more than one video
-		const deliveryInfo = await fApi.cdn.delivery("download", this.attachmentId);
+		const variant = pickVariant(group.variants, settings.quality);
+		if (variant === undefined) throw new Error("Floatplane offers no quality to download for this video");
+		if (/^https?:\/\//i.test(variant.url)) return variant.url;
 
-		// Release the semaphore after DeliveryTimeout
-		setTimeout(release, Video.DeliveryTimeout);
-
-		return deliveryInfo?.groups?.[0];
+		const origins = variant.origins ?? group.origins ?? [];
+		if (origins.length === 0) throw new Error("Floatplane gave no server to download this video from");
+		return `${origins[Math.floor(Math.random() * origins.length)].url}${variant.url}`;
 	}
 
-	protected async getVideoStream(quality: string): Promise<ReturnType<typeof fApi.got.stream>> {
-		if ((await this.getState()) === VideoState.Muxed) throw new Error(`Attempting to download "${this.videoTitle}" video already downloaded!`);
+	private async fetchVideo() {
+		const url = await this.getDownloadUrl();
+		this.onProgress({ step: "Starting" });
+		// Give up on a connection that goes quiet; the queue tries again later
+		const request = fApi.got.stream(url, { timeout: { connect: 30_000, socket: 90_000 }, retry: { limit: 0 } });
 
-		const delivery = await this.getDelivery();
-		if (delivery?.origins === undefined) throw new Error("Video has no origins to download from!");
+		let received = 0;
+		request.on("downloadProgress", ({ transferred, total }) => {
+			received = transferred;
+			this.onProgress({ step: "Downloading", bytes: transferred, total: total ?? 0 });
+		});
 
-		// Round robin edges with download enabled
-		const downloadOrigin = Selector.next(delivery.origins);
+		let written = 0;
+		const count = new Transform({
+			transform(chunk: Buffer, _encoding, done) {
+				written += chunk.length;
+				done(null, chunk);
+			},
+		});
+		const throttle = Video.throttleGroup()?.throttle(<ThrottleOptions>{});
+		const file = createWriteStream(this.partialPath);
+		// pipeline: waits until the last byte is on the disk, and stops every part if one fails
+		if (throttle) await pipeline(request, throttle, count, file, { signal: this.signal });
+		else await pipeline(request, count, file, { signal: this.signal });
 
-		// Sort qualities from highest to smallest
-		const availableVariants = delivery.variants.filter((variant) => variant.url !== "").sort((a, b) => (b.order || 0) - (a.order || 0));
-
-		if (availableVariants.length === 0) throw new Error("No variants available for download!");
-
-		// Set the quality to use based on whats given in the settings.json or the highest available
-		const downloadVariant = availableVariants.find((variant) => variant.label.includes(quality)) ?? availableVariants[0];
-
-		const downloadRequest = fApi.got.stream(`${downloadOrigin.url}${downloadVariant.url}`);
-
-		// Set the videos expectedSize once we know how big it should be for download validation.
-		downloadRequest.once("downloadProgress", async (progress) => ((await this.attachmentInfo()).partialBytes = progress.total));
-
-		return downloadRequest;
+		const expected = Number(request.response?.headers["content-length"] ?? received);
+		if (written === 0 || (expected > 0 && written !== expected)) throw new Error(`the download stopped early (${written} of ${expected} bytes)`);
+		await own(this.partialPath);
+		this.saveInfo({ partialBytes: written });
 	}
 
-	public async muxffmpegMetadata(): Promise<void> {
-		if ((await this.getState()) !== VideoState.Partial) throw new Error(`Cannot mux ffmpeg metadata! Video not downloaded.`);
-
-		let artworkEmbed: string[] = [];
-		const artworkExtension = await this.artworkFileExtension();
-		if (settings.extras.downloadArtwork && this.artworkUrl !== null && artworkExtension) {
-			artworkEmbed = ["-i", `${this.artworkPath}${artworkExtension}`, "-map", "2", "-disposition:0", "attached_pic"];
-		}
-
-		await unlink(this.muxedPath).catch(nll);
-
-		const description = htmlToText(this.description);
+	/** Put the video in an .mp4 with its title and date, ready to stream from the first byte. */
+	private async mux() {
+		const { releaseDate } = this;
+		const description = htmlToText(this.info.description, { wordwrap: false });
 		const metadata = {
 			title: this.videoTitle,
-			AUTHOR: this.channelTitle,
-			YEAR: this.releaseDate.getFullYear().toString(),
-			date: `${this.releaseDate.getFullYear().toString()}${nPad(this.releaseDate.getMonth() + 1)}${nPad(this.releaseDate.getDate())}`,
-			description: description,
+			artist: this.info.creatorTitle,
+			show: this.channelTitle,
+			date: `${releaseDate.getFullYear()}${nPad(releaseDate.getMonth() + 1)}${nPad(releaseDate.getDate())}`,
+			description,
 			synopsis: description,
 		};
-		const metadataFilePath = `${this.folderPath}/${Math.random()}.ffmeta`;
-		const metadataContent = Object.entries(metadata)
-			.map(([key, value]) => `${key}=${value.replaceAll(/\n/g, "\\\n")}`)
-			.join("\n");
+		const metadataPath = `${this.filePath}.ffmeta`;
 		try {
-			await writeFile(metadataFilePath, `;FFMETADATA\n${metadataContent}`);
-			await new Promise((resolve, reject) =>
-				execFile(
-					ffmpegPath,
-					[
-						"-i",
-						this.partialPath,
-						"-i",
-						metadataFilePath, // Include the metadata file as an input
-						...artworkEmbed,
-						"-map",
-						"0",
-						"-map_metadata",
-						"1",
-						"-c",
-						"copy",
-						this.muxedPath,
-					],
-					(error, stdout, stderr) => {
-						if (error !== null) {
-							error.message ??= "";
-							error.message += stderr;
-							reject(error);
-						} else resolve(stdout);
-					},
-				),
-			);
-			// Remove the partial file when done
-			await unlink(this.partialPath);
-			// Set the files update time to when the video was released
-			await utimes(this.muxedPath, new Date(), this.releaseDate);
-
-			(await this.attachmentInfo()).muxedBytes = await Video.pathBytes(this.muxedPath);
+			const lines = Object.entries(metadata).map(([key, value]) => `${key}=${value.replace(/[=;#\\\n]/g, "\\$&")}`);
+			await writeFile(metadataPath, `;FFMETADATA1\n${lines.join("\n")}\n`);
+			await new Promise<void>((resolve, reject) => {
+				// prettier-ignore
+				const args = [
+					"-nostdin", "-y", "-loglevel", "error",
+					"-i", this.partialPath,
+					"-i", metadataPath,
+					"-map", "0:V", "-map", "0:a?",
+					"-map_metadata", "1",
+					"-c", "copy",
+					"-movflags", "+faststart",
+					"-f", "mp4", this.muxingPath,
+				];
+				execFile(config.ffmpeg, args, { signal: this.signal, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
+					if (err === null) return resolve();
+					if (err.name === "AbortError") return reject(err);
+					reject(new Error(stderr.trim().split("\n").slice(-3).join(" ") || err.message));
+				});
+			});
+			await own(this.muxingPath);
+			await utimes(this.muxingPath, new Date(), releaseDate);
+			// Only now does it get the name Jellyfin looks for
+			await rename(this.muxingPath, this.muxedPath);
+			await unlink(this.partialPath).catch(nll);
+			this.saveInfo({ muxedBytes: await fileBytes(this.muxedPath), partialBytes: undefined, finishedAt: Date.now() });
 		} finally {
-			// Ensure the metadata file is removed
-			await unlink(metadataFilePath).catch(nll);
+			await unlink(metadataPath).catch(nll);
+			await unlink(this.muxingPath).catch(nll);
 		}
 	}
-
-	public async postProcessingCommand(): Promise<void> {
-		const result = await exec(this.formatFilePath(settings.postProcessingCommand));
-		if (result.stderr !== "") throw new Error(result.stderr);
-	}
 }
+
+/** Save a picture as `path` plus the right ending. */
+export const saveImage = async (url: string, path: string, signal?: AbortSignal) => {
+	const response = await fApi.got(url, { responseType: "buffer", headers: { accept: "image/*" }, signal: signal ?? AbortSignal.timeout(60_000) });
+	const type = response.headers["content-type"]?.split(";")[0] ?? "";
+	if (!type.startsWith("image/")) throw new Error(`that isn't a picture (${type || "no type"})`);
+	const file = `${path}.${extension(type) || "jpg"}`;
+	await writeFile(file, new Uint8Array(response.body));
+	await own(file);
+};

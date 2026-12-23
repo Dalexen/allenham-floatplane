@@ -1,58 +1,117 @@
-﻿[![[dev] Release](https://github.com/Inrixia/Floatplane-Downloader/actions/workflows/releaseDev.yml/badge.svg)](https://github.com/Inrixia/Floatplane-Downloader/actions/workflows/releaseDev.yml) [![[master] Release](https://github.com/Inrixia/Floatplane-Downloader/actions/workflows/releaseMaster.yml/badge.svg?branch=master)](https://github.com/Inrixia/Floatplane-Downloader/actions/workflows/releaseMaster.yml) 
+# Floatplane Downloader for Jellyfin
 
-### **[Live Downloader Metrics Dashboard](https://monitor.hug.rip/public-dashboards/db0aec66747b4950b01b128916eb737e)**
-![Active Downloaders](<https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fprometheus.hug.rip%2Fapi%2Fv1%2Fquery%3Fquery%3Dcount(instance)&query=data.result%5B0%5D.value%5B1%5D&label=Active%20Downloaders&color=rgb(115%2C%20191%2C%20105)>) ![Queued Videos](<https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fprometheus.hug.rip%2Fapi%2Fv1%2Fquery%3Fquery%3Dsum(queued)&query=data.result%5B0%5D.value%5B1%5D&label=Queued%20Videos&color=rgb(255%2C%20152%2C%2048)>)  
+Codename Allenham. Downloads videos from the [Floatplane](https://www.floatplane.com)
+channels you subscribe to, and names and describes them so
+[Jellyfin](https://jellyfin.org) shows each channel as a TV show. You run it
+from a web page.
 
-![image](https://user-images.githubusercontent.com/6373693/115112327-2b69b680-9fd9-11eb-8239-45b30219f705.png)  
-**This project is unofficial and not in any way affiliated with LMG**  
-**Join our discord! [discord.gg/aNTyMME](https://discord.gg/aNTyMME)**  
+**This is a changed copy (a fork, started in December 2026) of
+[Inrixia/Floatplane-Downloader](https://github.com/Inrixia/Floatplane-Downloader)**,
+which does the same for Plex, from the command line. The Floatplane side is
+Inrixia's work, and so is the [library](https://github.com/Inrixia/floatplaneAPI.ts)
+that talks to Floatplane: if this is useful to you, thank them
+([sponsor page](https://github.com/sponsors/Inrixia)). Problems with this
+version belong [here](https://github.com/Dalexen/allenham-floatplane/issues), not there.
 
-**Floatplane Downloader** Automagically downloads the latest videos from [Floatplane](https://floatplane.com) and optionally formats them to be viewed in [Plex](https://www.plex.tv/).  
+It isn't made by, or connected with, Floatplane, Linus Media Group or Jellyfin.
+You need your own Floatplane subscription; keep the videos to yourself.
 
-Both downloading videos as they release and archiving the entire backlog is supported!  
-This requires a **[Floatplane](http://floatplane.com)** subscription.  
+## What it does
 
-Thank you to everyone who has contributed to the project, you can see these amazing people on the right **>>**<br>
-If you like the project, and want to support me can to throw some bits at my [Sponsor Page](https://github.com/sponsors/Inrixia) ❤️  
+- **Channels**: tick the ones to follow. New videos are downloaded as they come
+  out, with older ones too if you like (the latest 5, 25, 100, or everything).
+  Nothing is downloaded from a channel until you tick it.
+- **Browse videos**: look through or search a creator's videos and download the
+  ones you pick, or paste a post's address.
+- **Downloads**: progress, speed and time left; pause, stop, try again, or
+  delete finished videos.
+- Quality up to 4K, a speed limit, captions, and "delete after" a week, month...
+- Downloads wait when the server's disk is nearly full.
+- **Sign in to Floatplane on Floatplane's own site**, by approving a code. This
+  app never sees your password.
+- The pages have their own sign-in, for administrators:
+  [Accounts](https://github.com/Dalexen/gracechurch-accounts),
+  [WebMail](https://github.com/Dalexen/pemberley-webmail), or a password just
+  for this app. Only your home network can reach them, unless you change that.
+- Updates itself from this project's releases (Updates page).
 
-If you encounter any issues please **[create a issue](https://github.com/Inrixia/Floatplane-Downloader/issues/new)**. Feel free to also ping me on our **[Discord](https://discord.gg/aNTyMME)**  
+## Install on ZimaOS / CasaOS
 
-If you want to **contribute** please work on the `dev` branch and not `master` for pull requests
+App Store › Custom install › Import, paste [`zimaos/compose.yaml`](zimaos/compose.yaml),
+Install. Set `TZ` to your time zone first. Then open `http://<server>:8101`.
 
-# Install Guide
+Anywhere else with Docker, the same file works with `docker compose up -d`
+after changing the folders under `volumes`.
 
-## Binaries
-1. Download the latest binary for your OS from **[Releases](https://github.com/Inrixia/Floatplane-PlexDownloader/releases)** 
-2. Run the binary and follow the setup prompts.
-3. **Profit?!**:
+## Add it to Jellyfin
 
-## Docker
-Get the image on: **[hub.docker.com/r/inrix/floatplane-downloader](https://hub.docker.com/r/inrix/floatplane-downloader)** and see instructions at **[the wiki](https://github.com/Inrixia/Floatplane-Downloader/blob/master/wiki/docker.md)**!
+1. In Jellyfin: **Dashboard › Libraries › Add Media Library**.
+2. Content type **Shows**; add the `Floatplane` folder.
+3. Leave **Nfo** ticked under metadata readers.
 
-## Unraid
-Go install it using the [**unraid template**](https://unraid.net/community/apps?q=floatplane#r)!
+```
+Floatplane/
+  Example Channel/
+    tvshow.nfo  poster.jpeg  backdrop.jpeg
+    Season 2026/
+      Example Channel - S2026E12231830 - The title.mp4
+      Example Channel - S2026E12231830 - The title.nfo
+      Example Channel - S2026E12231830 - The title-thumb.jpeg
+      Example Channel - S2026E12231830 - The title.en.vtt
+```
 
----
-At this point you should be completely set-up and ready to go!  
-To start the downloader in the future all you need to do is run the binary.
+The season is the year, and the episode number is the month, day and time the
+video came out, so they're always in order. The `.nfo` files tell Jellyfin not
+to look anything up online. To use your own poster, replace the file.
 
-For further customization please read the
-### **[Settings Wiki](https://github.com/Inrixia/Floatplane-Downloader/blob/master/wiki/settings.md)**
+## Settings (environment)
 
-# Wikis:
-- [Setting up Plex](https://github.com/Inrixia/Floatplane-PlexDownloader/blob/master/wiki/plex.md)
-- [Docker Info](https://github.com/Inrixia/Floatplane-Downloader/blob/master/wiki/docker.md)
-- [Advanced Env Info](https://github.com/Inrixia/Floatplane-Downloader/blob/master/wiki/advenv.md)
+| Variable | Default | |
+|---|---|---|
+| `WEB_PORT` | `8101` | the pages |
+| `DATA_DIR` | `/data` | settings, sign-ins, the queue |
+| `MEDIA_DIR` | `/media` | the videos |
+| `MEDIA_LABEL` | `Media/Floatplane` | what the pages call that folder |
+| `TZ` | | time zone, used in episode numbers |
+| `PUID`, `PGID` | | give new files to this user and group |
+| `ACCOUNTS_URL` | found by itself | the Accounts app |
+| `WEBMAIL_URL` | | sign in with WebMail accounts (without Accounts) |
+| `ALLOW_PUBLIC` | `false` | `true` lets addresses outside your home network in |
 
-**Note**: This is licenced under the GNU Affero General Public License v3.0. I am happy for you to use/modify/contribute to the source code as long as you provide a link back to here.  
+## What changed from the original
 
-## Images:
-### **[Grafana Dashboard](https://monitor.hug.rip/public-dashboards/db0aec66747b4950b01b128916eb737e) ([Template](https://github.com/Inrixia/Floatplane-Downloader/blob/dev/wiki/grafana.json))**
-![image](https://github.com/Inrixia/Floatplane-Downloader/assets/6373693/825038d9-ecd4-437a-bd54-74476415c430)
+- Jellyfin's layout, `tvshow.nfo`, episode `.nfo` with description and date,
+  poster, backdrop and captions, instead of Plex's.
+- A web page instead of a settings file and prompts.
+- Channels start switched off; the original starts with the latest videos of
+  every channel.
+- A video only gets its final name once it's complete.
+- Left out: Plex, Discord and Telegram messages, the Prometheus statistics
+  (including the ones sent to the original's dashboard), and running your own
+  command after each video.
 
-## Downloader
-![image](https://user-images.githubusercontent.com/6373693/115110440-8d252300-9fcf-11eb-92a0-a813fcfcc632.png)
+## Build and test
 
-## Plex
-![image](https://user-images.githubusercontent.com/6373693/115112389-69ff7100-9fd9-11eb-92e2-b83c3241627b.png)
-![image](https://user-images.githubusercontent.com/6373693/115112394-6e2b8e80-9fd9-11eb-9c3d-ecaa3f87eb16.png)
+```
+pnpm install
+pnpm run check     # types
+pnpm run build     # makes app/server.js
+pnpm run test      # needs ffmpeg and openssl
+```
+
+The tests run the app against a pretend Floatplane with made-up videos. With
+`JELLYFIN_IMAGE=jellyfin/jellyfin:10.11.10` they also start a real Jellyfin in
+Docker and check what it shows.
+
+| | |
+|---|---|
+| `src/Engine.ts` | sign-in to Floatplane, looking for videos, the queue |
+| `src/lib/Video.ts` | downloading one video |
+| `src/lib/Attachment.ts` | file names and the list of what's been saved |
+| `src/lib/jellyfin.ts` | a show's own files; telling Jellyfin |
+| `src/web/` | the pages |
+
+## License
+
+[GNU AGPL v3](LICENSE), like the original. If you let others use a changed
+version over a network, offer them its source code too.

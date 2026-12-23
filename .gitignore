@@ -23,3 +23,8 @@ tsconfig.tsbuildinfo
 # Build ignores
 build/
 tsconfig.tsbuildinfo
+
+# The built app (made by the release workflow)
+app/server.js
+app/VERSION
+test-output/

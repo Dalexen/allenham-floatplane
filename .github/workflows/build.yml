@@ -1,56 +1,72 @@
-name: "Validate & Build"
+# Builds and tests every change. A tag such as v1.0.0 also makes a release,
+# with the built app attached: that's what servers install.
+name: Build
 
 on:
-  workflow_call:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
-  Sanity:
-    name: Build & Sanity Check - ${{ matrix.platform.os-name }}
-    runs-on: ${{ matrix.platform.runs-on }}
-    strategy:
-      matrix:
-        platform:
-          - os-name: linux-x86_64
-            runs-on: ubuntu-latest
-
-          - os-name: windows-x86_64
-            runs-on: windows-latest
-
-          - os-name: macOS-x86_64
-            runs-on: macos-15-intel
-
-          - os-name: macOS-aarch64
-            runs-on: macOS-latest
-
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup pnpm & node 📥
-        uses: pnpm/setup@v2
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
         with:
-          version: latest
-          runtime: node@latest
-          cache: true
-
-      - name: Install dependencies 📥
-        run: pnpm install
-
-      - name: Build & Test
-        run: pnpm run make
-
-      - name: Make artifacts output dir
-        run: mkdir ./artifacts
-
-      - name: Archive binary
-        run: tar -czf ./artifacts/${{ matrix.platform.os-name }}.tar.gz -C ./build float
-        if: matrix.platform.runs-on != 'windows-latest'
-
-      - name: Archive binary (windows)
-        run: powershell -Command "Compress-Archive -Path './build/float.exe' -DestinationPath './artifacts/${{ matrix.platform.os-name }}.zip'"
-        if: matrix.platform.runs-on == 'windows-latest'
-
-      - name: Upload Build Artifact
-        uses: actions/upload-artifact@v7
+          version: 10
+      - uses: actions/setup-node@v4
         with:
-          name: ${{ matrix.platform.runs-on }}
-          path: ./artifacts/
+          node-version: 22
+      - name: Install
+        run: pnpm install --no-frozen-lockfile
+      - name: Keep the lock file
+        uses: actions/upload-artifact@v4
+        with:
+          name: pnpm-lock
+          path: pnpm-lock.yaml
+      - name: Check the types
+        run: pnpm run check
+      - name: Build
+        run: pnpm run build
+      - name: Get ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Test
+        run: pnpm run test
+        env:
+          JELLYFIN_IMAGE: jellyfin/jellyfin:10.11.10
+      - name: Pack
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          echo "$version" > app/VERSION
+          mkdir -p "pack/allenham-floatplane-$version"
+          cp -r app LICENSE README.md "pack/allenham-floatplane-$version/"
+          tar czf allenham-floatplane.tar.gz -C pack "allenham-floatplane-$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: allenham-floatplane.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$TAG" = "v$(node -p 'require("./package.json").version')"
+          gh release create "$TAG" allenham-floatplane.tar.gz --title "$TAG" --notes-file "notes/$TAG.md"
