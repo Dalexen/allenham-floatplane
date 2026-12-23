@@ -100,8 +100,8 @@ pnpm run test      # needs ffmpeg and openssl
 ```
 
 The tests run the app against a pretend Floatplane with made-up videos. With
-`JELLYFIN_IMAGE=jellyfin/jellyfin:10.11.10` they also start a real Jellyfin in
-Docker and check what it shows.
+`JELLYFIN_IMAGE=jellyfin/jellyfin:10.11.10` they instead start a real Jellyfin
+in Docker and check what it shows.
 
 | | |
 |---|---|

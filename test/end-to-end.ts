@@ -8,8 +8,9 @@ import { creatorId, startFake } from "./fake-floatplane";
 // ============================================================================
 // end-to-end.ts — runs the built app (app/server.js) against a pretend
 // Floatplane and uses its pages the way a browser would: it reads each form
-// from the page and sends it back. Then, with JELLYFIN_IMAGE set, it starts a
-// real Jellyfin in Docker on the finished folder and checks what that shows.
+// from the page and sends it back. With JELLYFIN_IMAGE set it instead downloads
+// a few videos, starts a real Jellyfin in Docker on that folder, and checks
+// what Jellyfin shows.
 // ============================================================================
 const root = resolve("test-output/end-to-end");
 rmSync(root, { recursive: true, force: true });
@@ -90,6 +91,7 @@ const submit = async (page: string, action: string, changes: Record<string, stri
 	}
 	return request(action, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: fields.toString() });
 };
+const connected = async () => (<{ connected: boolean }>await (await fetch(`${base}/health`)).json()).connected;
 const text = (html: string) => unescape(html.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ");
 const list = async () => text((await request("/list")).html);
 const says = async (page: string | { html: string }, expected: string | RegExp) => {
@@ -140,9 +142,18 @@ const main = async () => {
 	await wait(1500);
 	await says("/", "ABCD-EFGH");
 	fake.approved = true;
-	await until("the sign-in", async () => (await (await fetch(`${base}/health`)).json()).connected);
+	await until("the sign-in", async () => connected());
 	await says("/settings", "Connected as example-user");
 	assert.equal(statSync(`${data}/auth.json`).mode & 0o777, 0o600);
+
+	if (process.env.JELLYFIN_IMAGE) {
+		await submit("/", "/add", { link: ["main30", "two", "extra1", "show1", "other1"].map((id) => `https://www.floatplane.com/post/${id}`).join(" ") });
+		await until("six videos", () => videos().length === 6);
+		await checkJellyfin(process.env.JELLYFIN_IMAGE);
+		await stopApp();
+		fake.close();
+		return;
+	}
 
 	step("nothing is downloaded until it's chosen");
 	await says("/channels", "The WAN Show");
@@ -224,7 +235,7 @@ const main = async () => {
 	await until("the rest of the channel in the queue", async () => /41 waiting/.test(await list()));
 	await stopApp();
 	await startApp(fake.cert, fake.url);
-	await until("the sign-in after a restart", async () => (await (await fetch(`${base}/health`)).json()).connected);
+	await until("the sign-in after a restart", async () => connected());
 	await says("/", "Paused.");
 	await says("/", "41 waiting");
 	const { html } = await request("/list");
@@ -256,8 +267,6 @@ const main = async () => {
 	step("the sign-in was renewed properly, and stayed with Floatplane");
 	assert.equal(fake.badRefreshes, 0);
 	assert.equal(fake.agents.size, 1);
-
-	if (process.env.JELLYFIN_IMAGE) await checkJellyfin(process.env.JELLYFIN_IMAGE);
 
 	step("Floatplane signs the server out");
 	fake.revoked = true;
@@ -309,7 +318,7 @@ const checkJellyfin = async (image: string) => {
 		assert.deepEqual(shows.map(({ Name }) => Name).sort(), readdirSync(media).sort());
 		for (const { Name, Overview, ImageTags, BackdropImageTags } of shows) {
 			assert.ok(ImageTags?.Primary && BackdropImageTags?.length, `${Name} has its pictures`);
-			assert.equal(Overview, `All about ${Name === "The WAN Show" ? "" : Name}`.trim() === "All about" ? Overview : `All about ${Name}`);
+			assert.equal(Overview, Name === "The WAN Show" ? undefined : `All about ${Name.replace(" (Another Creator)", "")}`);
 		}
 		const episode = found.find(({ Name }) => Name === "Video number 30");
 		assert.ok(episode, "the title comes from the metadata, not the file name");

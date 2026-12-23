@@ -237,7 +237,7 @@ export class Engine {
 			const extras = (extraChannels[id] ?? []).map(({ title, match }) => known(match) ?? this.newChannel(title, match));
 			const channels = (await fApi.creator.channels([id]))
 				.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-				.map(({ id: channelId, title, about, icon, cover }) => {
+				.map(({ id: channelId, title, about, icon, cover }): Channel => {
 					const channel = known({ channelId }) ?? this.newChannel(this.uniqueTitle(title, creator), { channelId });
 					return Object.assign(channel, { about: about ?? "", icon: icon?.path, cover: cover?.path });
 				});
