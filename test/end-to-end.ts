@@ -210,9 +210,9 @@ const main = async () => {
 		assert.match(nfo, /<title>Video number 30<\/title>[\s\S]*<plot>About Example Tech: Video number 30\s+A second line; with = signs # and such\.<\/plot>[\s\S]*<lockdata>true<\/lockdata>/);
 		assert.deepEqual(
 			files().filter((file) => file.startsWith(first.slice(0, -4))).map((file) => file.slice(first.length - 4)).sort(),
-			["-thumb.jpeg", ".en.vtt", ".mp4", ".nfo"],
+			["-thumb.jpg", ".en.vtt", ".mp4", ".nfo"],
 		);
-		for (const file of ["tvshow.nfo", "poster.jpeg", "backdrop.jpeg"]) assert.ok(existsSync(`${media}/Example Tech/${file}`), file);
+		for (const file of ["tvshow.nfo", "poster.jpg", "backdrop.jpg"]) assert.ok(existsSync(`${media}/Example Tech/${file}`), file);
 		assert.match(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format_tags=description", "-of", "csv=p=0", `${media}/${first}`]).toString(), /with = signs # and such/);
 		await says(await submit("/", "/add", { link: `https://www.floatplane.com/post/main30` }), "already on the server");
 		await says(await submit("/", "/add", { link: "https://example.com/post/main30" }), "isn’t the address of a Floatplane post");

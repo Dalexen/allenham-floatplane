@@ -316,8 +316,9 @@ export class Engine {
 			} while (this.checkAgain && !this.stopping);
 		} catch (err) {
 			this.noticed(err);
-			this.checkError = errorText(err);
-			console.error(`Looking for new videos: ${this.checkError}`);
+			// Signed out: the page already says so
+			this.checkError = this.login.state === "on" ? errorText(err) : "";
+			console.error(`Looking for new videos: ${errorText(err)}`);
 		} finally {
 			this.checking = false;
 			this.checkedAt = Date.now();

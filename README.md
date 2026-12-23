@@ -52,11 +52,11 @@ after changing the folders under `volumes`.
 ```
 Floatplane/
   Example Channel/
-    tvshow.nfo  poster.jpeg  backdrop.jpeg
+    tvshow.nfo  poster.jpg  backdrop.jpg
     Season 2026/
       Example Channel - S2026E12231830 - The title.mp4
       Example Channel - S2026E12231830 - The title.nfo
-      Example Channel - S2026E12231830 - The title-thumb.jpeg
+      Example Channel - S2026E12231830 - The title-thumb.jpg
       Example Channel - S2026E12231830 - The title.en.vtt
 ```
 

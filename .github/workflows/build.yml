@@ -9,12 +9,35 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      lock:
+        description: Update pnpm-lock.yaml to match package.json, instead of building
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  lock:
+    if: inputs.lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - run: pnpm install --lockfile-only --no-frozen-lockfile
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update the lock file" pnpm-lock.yaml && git push
+
   check:
+    if: ${{ !inputs.lock }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -25,15 +48,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: pnpm install --no-frozen-lockfile
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pnpm-lock
-          path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
       - name: Check the types
         run: pnpm run check
 
   test:
+    if: ${{ !inputs.lock }}
     name: test (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -57,7 +77,7 @@ jobs:
         run: |
           [ -z "$IMAGE" ] || docker pull -q "$IMAGE" & pull=$!
           (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg) >/dev/null & ffmpeg=$!
-          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
           wait $pull; wait $ffmpeg
         env:
           IMAGE: ${{ matrix.image }}
