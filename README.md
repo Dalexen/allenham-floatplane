@@ -48,6 +48,8 @@ after changing the folders under `volumes`.
 1. In Jellyfin: **Dashboard › Libraries › Add Media Library**.
 2. Content type **Shows**; add the `Floatplane` folder.
 3. Leave **Nfo** ticked under metadata readers.
+4. Untick all metadata and image downloaders: every video comes with its own
+   details, and an online lookup could mix a channel up with a TV show.
 
 ```
 Floatplane/
@@ -61,8 +63,8 @@ Floatplane/
 ```
 
 The season is the year, and the episode number is the month, day and time the
-video came out, so they're always in order. The `.nfo` files tell Jellyfin not
-to look anything up online. To use your own poster, replace the file.
+video came out, so they're always in order. To use your own poster, replace the
+file.
 
 ## Settings (environment)
 

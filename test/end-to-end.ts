@@ -346,7 +346,7 @@ const checkJellyfin = async (image: string) => {
 		await call("POST", "/Startup/User", { Name: "test", Password: password });
 		await call("POST", "/Startup/Complete");
 		token = (await call("POST", "/Users/AuthenticateByName", { Username: "test", Pw: password })).AccessToken;
-		await call("POST", "/Library/VirtualFolders?name=Floatplane&collectionType=tvshows&paths=%2Fmedia&refreshLibrary=true", { LibraryOptions: {} });
+		await call("POST", "/Library/VirtualFolders?name=Floatplane&collectionType=tvshows&paths=%2Fmedia&refreshLibrary=true", { LibraryOptions: { TypeOptions: ["Series", "Season", "Episode"].map((Type) => ({ Type, MetadataFetchers: [], ImageFetchers: [] })) } });
 
 		type Item = { Name: string; SeriesName?: string; Type: string; Path?: string; IndexNumber?: number; ParentIndexNumber?: number; ProductionYear?: number; PremiereDate?: string; Overview?: string; ImageTags?: Record<string, string>; BackdropImageTags?: string[] };
 		const items = async (): Promise<Item[]> => (await call("GET", "/Items?recursive=true&includeItemTypes=Series,Season,Episode&fields=Path,Overview")).Items;
