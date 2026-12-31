@@ -25,11 +25,11 @@ services:
         # expands "$" variables in this command a second time, which would blank them.
         # Installed when the app has no version or an older one: a newer release
         # installed from the app's Updates page is kept.
-        if [ ! -s /app/VERSION ] || node -e 'const c=require("fs").readFileSync("/app/VERSION","utf8").trim().split(/[.-]/).map(Number),w=[1,0,0];for(let i=0;i<3;i++){if((c[i]||0)!==w[i])process.exit((c[i]||0)<w[i]?0:1)}process.exit(1)'; then
-          echo "Installing Floatplane Downloader 1.0.0"
+        if [ ! -s /app/VERSION ] || node -e 'const c=require("fs").readFileSync("/app/VERSION","utf8").trim().split(/[.-]/).map(Number),w=[1,0,1];for(let i=0;i<3;i++){if((c[i]||0)!==w[i])process.exit((c[i]||0)<w[i]?0:1)}process.exit(1)'; then
+          echo "Installing Floatplane Downloader 1.0.1"
           rm -rf /tmp/af && mkdir -p /tmp/af
-          wget -qO- "https://github.com/Dalexen/allenham-floatplane/releases/download/v1.0.0/allenham-floatplane.tar.gz" | tar xz -C /tmp/af
-          rm -rf /app/* && cp -r /tmp/af/*/app/. /app/ && echo "1.0.0" > /app/VERSION
+          wget -qO- "https://github.com/Dalexen/allenham-floatplane/releases/download/v1.0.1/allenham-floatplane.tar.gz" | tar xz -C /tmp/af
+          rm -rf /app/* && cp -r /tmp/af/*/app/. /app/ && echo "1.0.1" > /app/VERSION
         fi
         exec node server.js
     stop_grace_period: 20s

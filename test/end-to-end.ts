@@ -53,6 +53,7 @@ const startApp = async (cert: string, url: string) => {
 			FLOATPLANE_URL: url,
 			FLOATPLANE_AUTH_URL: `${url}/realms/floatplane`,
 			DELIVERY_WINDOW_MS: "200",
+			JELLYFIN_WAIT_MS: "500",
 			NODE_EXTRA_CA_CERTS: cert,
 		},
 		stdio: ["ignore", "pipe", "pipe"],
@@ -213,6 +214,7 @@ const main = async () => {
 			["-thumb.jpg", ".en.vtt", ".mp4", ".nfo"],
 		);
 		for (const file of ["tvshow.nfo", "poster.jpg", "backdrop.jpg"]) assert.ok(existsSync(`${media}/Example Tech/${file}`), file);
+		assert.doesNotMatch(readFileSync(`${media}/Example Tech/tvshow.nfo`, "utf8"), /lockdata/, "a locked show would leave later videos bare");
 		assert.match(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format_tags=description", "-of", "csv=p=0", `${media}/${first}`]).toString(), /with = signs # and such/);
 		await says(await submit("/", "/add", { link: `https://www.floatplane.com/post/main30` }), "already on the server");
 		await says(await submit("/", "/add", { link: "https://example.com/post/main30" }), "isn’t the address of a Floatplane post");
@@ -373,6 +375,10 @@ const checkJellyfin = async (image: string) => {
 		await says(await submit("/settings", "/jellyfin", { url: jellyfin, apiKey: "wrong" }), "doesn't accept that API key");
 		await says(await submit("/settings", "/jellyfin", { url: `${jellyfin}/`, apiKey: AccessToken }), "Connected to");
 		assert.doesNotMatch((await request("/settings")).html, new RegExp(AccessToken));
+
+		// A video that comes later, in a season Jellyfin knows already
+		await submit("/", "/add", { link: "https://www.floatplane.com/post/main29" });
+		await until("Jellyfin to show the later video with its details", async () => (await items()).some(({ Name, Overview }) => Name === "Video number 29" && Overview), 60);
 	} catch (err) {
 		console.error(docker("logs", "--tail", "60", "test-jellyfin"));
 		throw err;

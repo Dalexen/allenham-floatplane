@@ -1,7 +1,7 @@
 {
   "name": "allenham-floatplane",
   "description": "Downloads Floatplane videos for Jellyfin, with a web page. A fork of Inrixia/Floatplane-Downloader.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "upstreamVersion": "5.19.9",
   "license": "AGPL-3.0",
   "private": true,

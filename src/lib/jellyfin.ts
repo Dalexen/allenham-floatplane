@@ -1,4 +1,4 @@
-import { readdir, writeFile } from "fs/promises";
+import { readdir, readFile, writeFile } from "fs/promises";
 import { htmlToText } from "html-to-text";
 import { create } from "xmlbuilder2";
 
@@ -24,12 +24,17 @@ export const prepareShow = async (channelTitle: string, creator?: Creator, chann
 				plot: xmlText(htmlToText(channel?.about ?? "", { wordwrap: false })),
 				studio: xmlText(creator?.title ?? channelTitle),
 				...(channel?.match.channelId ? { uniqueid: { "@type": "floatplane", "@default": "true", "#": channel.match.channelId } } : {}),
-				// Jellyfin: use this as it is, don't look the name up online
-				lockdata: "true",
+				// No lockdata here: Jellyfin passes a show's lock on to every later
+				// video, and then never reads that video's own description
 			},
 		}).end({ prettyPrint: true });
 		await writeFile(nfoPath, nfo, "utf8");
 		await own(nfoPath);
+	} else {
+		// Version 1.0.0 did lock its shows
+		const nfo = await readFile(nfoPath, "utf8");
+		const locked = /\s*<lockdata>true<\/lockdata>/;
+		if (nfo.includes('type="floatplane"') && locked.test(nfo)) await writeFile(nfoPath, nfo.replace(locked, ""), "utf8");
 	}
 
 	const files = await readdir(folder);
@@ -60,12 +65,24 @@ export const jellyfinName = async () => {
 	return `${info.ServerName ?? "Jellyfin"}${info.Version ? ` (Jellyfin ${info.Version})` : ""}`;
 };
 
+const waitTime = Number(process.env.JELLYFIN_WAIT_MS ?? 60_000);
+
+/**
+ * Asking Jellyfin to look for new videos while it is already looking makes it
+ * stop and start over, so wait for it to finish first.
+ */
+const refreshNow = async () => {
+	const tasks = <{ Key: string; State: string }[]>await (await jellyfin("GET", "/ScheduledTasks")).json();
+	if (tasks.some(({ Key, State }) => Key === "RefreshLibrary" && State !== "Idle")) return refreshLibraries(Math.min(waitTime, 20_000));
+	await jellyfin("POST", "/Library/Refresh");
+};
+
 // One minute after the last video: a queue of twenty asks Jellyfin to look once, not twenty times
 let timer: NodeJS.Timeout | undefined;
-export const refreshLibraries = () => {
+export const refreshLibraries = (wait = waitTime) => {
 	if (!jellyfinConfigured()) return;
 	clearTimeout(timer);
 	timer = setTimeout(() => {
-		jellyfin("POST", "/Library/Refresh").catch((err) => console.error(`Jellyfin wasn't told about the new videos: ${errorText(err)}`));
-	}, 60_000);
+		refreshNow().catch((err) => console.error(`Jellyfin wasn't told about the new videos: ${errorText(err)}`));
+	}, wait);
 };
